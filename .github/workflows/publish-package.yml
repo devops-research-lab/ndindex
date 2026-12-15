@@ -1,141 +1,115 @@
 name: publish distributions
 on:
-  push:
-    branches:
-    - main
-    tags:
-    - '[0-9]+.[0-9]+'
-    - '[0-9]+.[0-9]+.[0-9]+'
-  pull_request:
-    branches:
-    - main
-  release:
-    types: [published]
+  push: null
   workflow_dispatch:
     inputs:
       publish:
         type: choice
-        description: 'Publish to TestPyPI?'
+        description: Publish to TestPyPI?
         options:
         - false
         - true
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
-  build_sdist:
+  build:
     name: Build Python distribution
     runs-on: ubuntu-latest
-
     steps:
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
-
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
-        python-version: '3.x'
-
+        python-version: 3.x
     - name: Install python-build and twine
-      run: |
-        python -m pip install --upgrade pip setuptools
+      run: 'python -m pip install --upgrade pip setuptools
+
         python -m pip install build twine
+
         python -m pip list
 
+        '
     - name: Install dependencies
       run: python -m pip install -r requirements-dev.txt
-
     - name: Build an sdist
-      run: |
-        PYTHONWARNINGS=error,default::DeprecationWarning python -m build --sdist .
+      run: 'PYTHONWARNINGS=error,default::DeprecationWarning python -m build --sdist .
 
+        '
     - name: Verify the distribution
       run: twine check --strict dist/*
-
     - name: List contents of sdist
       run: python -m tarfile --list dist/ndindex-*.tar.gz
-
     - name: Upload distribution artifact
       uses: actions/upload-artifact@v4
       with:
         name: dist-artifact
         path: dist
-
-  build_wheels:
-    name: Build wheels on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        # macos-13 is an intel runner, macos-14 is apple silicon
-        os: [ubuntu-latest, windows-latest, macos-13, macos-14]
-
+  wait_for_wheels:
+    name: Wait for wheels
+    needs: build
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Build wheels
-        uses: pypa/cibuildwheel@v2.21.0
-        with:
-          output-dir: dist/
-        env:
-          CIBW_TEST_COMMAND: 'python -c "import ndindex"'
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cibw-wheels-${{ matrix.os }}-${{ strategy.job-index }}
-          path: ./wheelhouse/*.whl
-
+    - name: Wait for build-wheels workflow
+      uses: lewagon/wait-on-check-action@v1.3.1
+      with:
+        ref: ${{ github.ref }}
+        check-name: Build wheels on ubuntu-latest
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+        wait-interval: 10
+  download_wheels:
+    name: Download wheels
+    needs: wait_for_wheels
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        run-id: ${{ github.event.workflow_run.id }}
+        pattern: cibw-wheels-*
+        path: dist
+        merge-multiple: true
   publish:
     name: Publish Python distribution to (Test)PyPI
     if: github.event_name != 'pull_request' && github.repository == 'Quansight-Labs/ndindex'
-    needs: [build, build_wheels]
+    needs:
+    - build
+    - download_wheels
     runs-on: ubuntu-latest
-    # Mandatory for publishing with a trusted publisher
-    # c.f. https://docs.pypi.org/trusted-publishers/using-a-publisher/
     permissions:
       id-token: write
       contents: write
-    # Restrict to the environment set for the trusted publisher
     environment:
       name: publish-package
-
     steps:
     - name: Download distribution artifact
       uses: actions/download-artifact@v4
       with:
         name: dist-artifact
         path: dist
-
     - name: Download wheel artifacts
       uses: actions/download-artifact@v4
       with:
         pattern: cibw-wheels-*
         path: dist
         merge-multiple: true
-
     - name: List all files
       run: ls -lh dist
-
-    - name: Publish distribution 📦 to Test PyPI
-      # Publish to TestPyPI on tag events of if manually triggered
-      # Compare to 'true' string as booleans get turned into strings in the console
-      if: >-
-        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags'))
-        || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')
+    - name: "Publish distribution \U0001F4E6 to Test PyPI"
+      if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags')) || (github.event_name ==
+        'workflow_dispatch' && github.event.inputs.publish == 'true')
       uses: pypa/gh-action-pypi-publish@v1.8.11
       with:
         repository-url: https://test.pypi.org/legacy/
         print-hash: true
-
     - name: Create GitHub Release from a Tag
       uses: softprops/action-gh-release@v1
       if: startsWith(github.ref, 'refs/tags/')
       with:
-          files: dist/*
-
-    - name: Publish distribution 📦 to PyPI
+        files: dist/*
+    - name: "Publish distribution \U0001F4E6 to PyPI"
       if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags')
       uses: pypa/gh-action-pypi-publish@v1.8.11
       with:
